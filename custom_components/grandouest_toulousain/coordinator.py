@@ -19,6 +19,7 @@ class EcocitoDataCoordinator(DataUpdateCoordinator):
         self.hass = hass
         self.email = email
         self.password = password
+        self._client = httpx.AsyncClient(timeout=15.0)
 
         super().__init__(
             hass,
@@ -26,8 +27,12 @@ class EcocitoDataCoordinator(DataUpdateCoordinator):
             name=DOMAIN,
             update_interval=SCAN_INTERVAL,
         )
+    
+    async def async_shutdown(self):
+        """Close the httpx client when the coordinator is stopped."""
+        await self._client.aclose()
 
-    async def _async_get_waste_data(self, client: httpx.AsyncClient, id_matiere: int) -> int:
+    async def _async_get_waste_data(self, id_matiere: int) -> int:
         """Fetch waste data for a specific waste type."""
         now_utc = datetime.utcnow()
         start_of_year_utc = now_utc.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -38,7 +43,7 @@ class EcocitoDataCoordinator(DataUpdateCoordinator):
             "idMatiere": id_matiere,
             "_": int(now_utc.timestamp() * 1000),
         }
-        response = await client.get(DATA_URL, params=params)
+        response = await self._client.get(DATA_URL, params=params)
         response.raise_for_status()
         data = response.json()
 
@@ -54,26 +59,25 @@ class EcocitoDataCoordinator(DataUpdateCoordinator):
         notification_id = f"{DOMAIN}_update_error"
 
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                # Étape 1: Se connecter
-                login_data = {
-                    "Identifiant": self.email,
-                    "MotDePasse": self.password,
-                }
-                response = await client.post(LOGIN_URL, data=login_data)
+            # Étape 1: Se connecter
+            login_data = {
+                "Identifiant": self.email,
+                "MotDePasse": self.password,
+            }
+            response = await self._client.post(LOGIN_URL, data=login_data)
 
-                if "L\'adresse e-mail ou le mot de passe est incorrect" in response.text:
-                    raise UpdateFailed("Ecocito login failed: Invalid email or password.")
+            if "L\'adresse e-mail ou le mot de passe est incorrect" in response.text:
+                raise UpdateFailed("Ecocito login failed: Invalid email or password.")
 
-                _LOGGER.info("Successfully logged in to Ecocito.")
+            _LOGGER.info("Successfully logged in to Ecocito.")
 
-                # Étape 2: Récupérer les données de collecte
-                found_data = {}
-                found_data["Ordures Ménagères"] = await self._async_get_waste_data(client, id_matiere=1)
-                found_data["Collecte Sélective"] = await self._async_get_waste_data(client, id_matiere=2)
-                found_data["Biodéchets"] = await self._async_get_waste_data(client, id_matiere=4)
-                found_data["Déchets verts"] = await self._async_get_waste_data(client, id_matiere=3)
-                found_data["Verre"] = await self._async_get_waste_data(client, id_matiere=5)
+            # Étape 2: Récupérer les données de collecte
+            found_data = {}
+            found_data["Ordures Ménagères"] = await self._async_get_waste_data(id_matiere=1)
+            found_data["Collecte Sélective"] = await self._async_get_waste_data(id_matiere=2)
+            found_data["Biodéchets"] = await self._async_get_waste_data(id_matiere=4)
+            found_data["Déchets verts"] = await self._async_get_waste_data(id_matiere=3)
+            found_data["Verre"] = await self._async_get_waste_data(id_matiere=5)
             
             if not found_data:
                 _LOGGER.warning("No waste collection data found.")
