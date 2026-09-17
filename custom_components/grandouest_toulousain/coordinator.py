@@ -1,6 +1,6 @@
 import logging
 from datetime import date, timedelta, datetime
-import httpx
+from homeassistant.helpers.httpx_client import create_async_httpx_client
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from .const import DOMAIN
 
@@ -19,7 +19,7 @@ class EcocitoDataCoordinator(DataUpdateCoordinator):
         self.hass = hass
         self.email = email
         self.password = password
-        self._client = httpx.AsyncClient(timeout=15.0)
+        self._client = create_async_httpx_client(hass, timeout=15.0)
 
         super().__init__(
             hass,
@@ -27,10 +27,6 @@ class EcocitoDataCoordinator(DataUpdateCoordinator):
             name=DOMAIN,
             update_interval=SCAN_INTERVAL,
         )
-    
-    async def async_shutdown(self):
-        """Close the httpx client when the coordinator is stopped."""
-        await self._client.aclose()
 
     async def _async_get_waste_data(self, id_matiere: int) -> int:
         """Fetch waste data for a specific waste type."""
