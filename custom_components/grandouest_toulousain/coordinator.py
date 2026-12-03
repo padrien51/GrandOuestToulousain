@@ -1,7 +1,9 @@
 import logging
-from datetime import date, timedelta, datetime
+import re
+from datetime import timedelta
 from homeassistant.helpers.httpx_client import create_async_httpx_client
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -9,7 +11,8 @@ _LOGGER = logging.getLogger(__name__)
 SCAN_INTERVAL = timedelta(days=1)
 
 LOGIN_URL = "https://grandouesttoulousain.ecocito.com/Usager/Profil/Connexion"
-DATA_URL = "https://grandouesttoulousain.ecocito.com/Usager/Json/ObtenirStatistiqueLeveesMensuel"
+DATA_URL = "https://grandouesttoulousain.ecocito.com/Usager/Collecte/GetStatistiquesCollecte"
+TOKEN_RE = re.compile(r'name="__RequestVerificationToken"[^>]*value="([^"]+)"')
 
 class EcocitoDataCoordinator(DataUpdateCoordinator):
     """Class to manage fetching data from the Ecocito website."""
@@ -28,18 +31,45 @@ class EcocitoDataCoordinator(DataUpdateCoordinator):
             update_interval=SCAN_INTERVAL,
         )
 
-    async def _async_get_waste_data(self, id_matiere: int) -> int:
-        """Fetch waste data for a specific waste type."""
-        now_utc = datetime.utcnow()
-        start_of_year_utc = now_utc.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+    async def _async_login(self) -> None:
+        """Log in to Ecocito, sending the anti-forgery token of the login form."""
+        page = await self._client.get(LOGIN_URL)
+        page.raise_for_status()
+        match = TOKEN_RE.search(page.text)
 
+        login_data = {
+            "Identifiant": self.email,
+            "MotDePasse": self.password,
+            "MaintenirConnexion": "false",
+            "returnUrl": "",
+        }
+        if match:
+            login_data["__RequestVerificationToken"] = match.group(1)
+        else:
+            _LOGGER.warning("Anti-forgery token not found on the Ecocito login page.")
+
+        response = await self._client.post(LOGIN_URL, data=login_data)
+
+        # Un login réussi redirige (302) hors de la page de connexion ;
+        # un échec réaffiche le formulaire (200 avec le champ mot de passe).
+        if response.status_code == 200 and 'name="MotDePasse"' in response.text:
+            raise UpdateFailed("Ecocito login failed: invalid email or password.")
+        if response.status_code >= 400:
+            response.raise_for_status()
+
+    async def _async_get_waste_data(self, id_matiere: int) -> int:
+        """Fetch the number of collections this year for a specific waste type."""
+        now = dt_util.now()
         params = {
-            "dateDebut": start_of_year_utc.strftime('%Y-%m-%dT%H:%M:%S.000Z'),
-            "dateFin": now_utc.strftime('%Y-%m-%dT%H:%M:%S.000Z'),
+            "annee": now.year,
             "idMatiere": id_matiere,
-            "_": int(now_utc.timestamp() * 1000),
+            "_": int(now.timestamp() * 1000),
         }
         response = await self._client.get(DATA_URL, params=params)
+        if response.is_redirect:
+            raise UpdateFailed(
+                "Ecocito redirected the data request (session not authenticated?)."
+            )
         response.raise_for_status()
         data = response.json()
 
@@ -56,14 +86,7 @@ class EcocitoDataCoordinator(DataUpdateCoordinator):
 
         try:
             # Étape 1: Se connecter
-            login_data = {
-                "Identifiant": self.email,
-                "MotDePasse": self.password,
-            }
-            response = await self._client.post(LOGIN_URL, data=login_data)
-
-            if "L\'adresse e-mail ou le mot de passe est incorrect" in response.text:
-                raise UpdateFailed("Ecocito login failed: Invalid email or password.")
+            await self._async_login()
 
             _LOGGER.info("Successfully logged in to Ecocito.")
 
