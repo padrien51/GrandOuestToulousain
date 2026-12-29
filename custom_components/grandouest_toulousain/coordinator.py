@@ -33,6 +33,9 @@ class EcocitoDataCoordinator(DataUpdateCoordinator):
 
     async def _async_login(self) -> None:
         """Log in to Ecocito, sending the anti-forgery token of the login form."""
+        # Repartir d'une session vierge : si l'ancienne est encore ouverte, le site
+        # redirige (302) la page de connexion vers /Usager et la mise à jour échoue.
+        self._client.cookies.clear()
         page = await self._client.get(LOGIN_URL)
         page.raise_for_status()
         match = TOKEN_RE.search(page.text)
